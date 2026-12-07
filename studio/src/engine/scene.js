@@ -5,224 +5,579 @@
 // ============================================================
 
 import * as THREE from "three";
-import { getPath } from "./project.js";
 
 const DEG = Math.PI / 180;
 
-// ---------- rule / caption text drawn onto a canvas texture ----------
+// ---------- resource cleanup ----------
 
-function makeTextTexture(props, w = 1024, h = 768) {
+function disposeMaterial(material) {
+  if (!material) return;
+
+  const materials = Array.isArray(material) ? material : [material];
+
+  materials.forEach((item) => {
+    if (item.map) item.map.dispose();
+    if (item.emissiveMap) item.emissiveMap.dispose();
+    if (item.normalMap) item.normalMap.dispose();
+    if (item.roughnessMap) item.roughnessMap.dispose();
+    if (item.metalnessMap) item.metalnessMap.dispose();
+    if (item.alphaMap) item.alphaMap.dispose();
+    item.dispose();
+  });
+}
+
+function disposeObject(root) {
+  if (!root) return;
+
+  root.traverse((object) => {
+    if (object.geometry) object.geometry.dispose();
+    if (object.material) disposeMaterial(object.material);
+  });
+}
+
+// ---------- rule text drawn onto a canvas texture ----------
+
+function makeTextTexture(props, width = 1024, height = 768) {
   const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
+  canvas.width = width;
+  canvas.height = height;
 
-  ctx.fillStyle = props.bgColor || "#000000";
-  ctx.fillRect(0, 0, w, h);
+  const context = canvas.getContext("2d");
 
-  // subtle screen vignette for TV / monitor
-  if (props.kind === "tv" || props.kind === "monitor" || props.kind === "vhs-card") {
-    const grad = ctx.createRadialGradient(w / 2, h / 2, h * 0.2, w / 2, h / 2, h * 0.75);
-    grad.addColorStop(0, "rgba(255,255,255,0.06)");
-    grad.addColorStop(1, "rgba(0,0,0,0.5)");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+  context.fillStyle = props.bgColor || "#000000";
+  context.fillRect(0, 0, width, height);
+
+  const isScreen =
+    props.kind === "tv" ||
+    props.kind === "monitor" ||
+    props.kind === "vhs-card";
+
+  if (isScreen) {
+    const gradient = context.createRadialGradient(
+      width / 2,
+      height / 2,
+      height * 0.2,
+      width / 2,
+      height / 2,
+      height * 0.75
+    );
+
+    gradient.addColorStop(0, "rgba(255,255,255,0.06)");
+    gradient.addColorStop(1, "rgba(0,0,0,0.5)");
+
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, width, height);
   }
 
   const text = String(props.text || "");
   const lines = text.split("\n");
   const fontSize = (props.fontSize || 42) * 1.6;
-  ctx.font = `700 ${fontSize}px "Courier New", monospace`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = props.textColor || "#ffffff";
+
+  context.font = `700 ${fontSize}px "Courier New", monospace`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillStyle = props.textColor || "#ffffff";
 
   const reveal = props.reveal == null ? 1 : props.reveal;
   const visibleLines = Math.ceil(lines.length * reveal);
-  const lineH = fontSize * 1.25;
-  const startY = h / 2 - ((Math.min(visibleLines, lines.length) - 1) * lineH) / 2;
+  const renderedLineCount = Math.min(visibleLines, lines.length);
+  const lineHeight = fontSize * 1.25;
+  const startY =
+    height / 2 - ((Math.max(1, renderedLineCount) - 1) * lineHeight) / 2;
 
-  for (let i = 0; i < Math.min(visibleLines, lines.length); i++) {
-    ctx.fillText(lines[i], w / 2, startY + i * lineH);
+  for (let index = 0; index < renderedLineCount; index += 1) {
+    context.fillText(
+      lines[index],
+      width / 2,
+      startY + index * lineHeight
+    );
   }
 
-  // glitch scanlines
   const glitch = props.glitch || 0;
+
   if (glitch > 0) {
-    ctx.globalAlpha = 0.15 * glitch;
-    ctx.fillStyle = "#000";
-    for (let y = 0; y < h; y += 4) ctx.fillRect(0, y, w, 2);
-    ctx.globalAlpha = 0.5 * glitch;
-    for (let n = 0; n < 6 * glitch; n++) {
-      const yy = Math.random() * h;
-      const hh = 4 + Math.random() * 14;
-      ctx.drawImage(canvas, 0, yy, w, hh, (Math.random() - 0.5) * 30 * glitch, yy, w, hh);
+    context.save();
+
+    context.globalAlpha = 0.15 * glitch;
+    context.fillStyle = "#000000";
+
+    for (let y = 0; y < height; y += 4) {
+      context.fillRect(0, y, width, 2);
     }
-    ctx.globalAlpha = 1;
+
+    context.globalAlpha = 0.5 * glitch;
+
+    const sliceCount = Math.ceil(6 * glitch);
+
+    for (let index = 0; index < sliceCount; index += 1) {
+      const sourceY = Math.random() * height;
+      const sliceHeight = 4 + Math.random() * 14;
+      const offsetX = (Math.random() - 0.5) * 30 * glitch;
+
+      context.drawImage(
+        canvas,
+        0,
+        sourceY,
+        width,
+        sliceHeight,
+        offsetX,
+        sourceY,
+        width,
+        sliceHeight
+      );
+    }
+
+    context.restore();
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+
+  return texture;
 }
 
-// ---------- individual object builders ----------
+// ---------- sets ----------
 
 function buildSet(props) {
-  const g = new THREE.Group();
+  const group = new THREE.Group();
   const kind = props.kind || "room";
 
   if (kind === "outdoor") {
     const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(props.width || 40, props.depth || 40),
-      new THREE.MeshStandardMaterial({ color: props.floorColor || "#141a12", roughness: 1 })
+      new THREE.PlaneGeometry(
+        props.width || 40,
+        props.depth || 40
+      ),
+      new THREE.MeshStandardMaterial({
+        color: props.floorColor || "#141a12",
+        roughness: 1
+      })
     );
+
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
-    g.add(floor);
-    return g;
+
+    group.add(floor);
+    return group;
   }
 
-  const W = props.width || 8;
-  const H = props.height || 3;
-  const D = props.depth || 8;
+  const width = props.width || 8;
+  const height = props.height || 3;
+  const depth = props.depth || 8;
 
-  const floorMat = new THREE.MeshStandardMaterial({ color: props.floorColor || "#2a2622", roughness: 0.95 });
-  const wallMat = new THREE.MeshStandardMaterial({ color: props.wallColor || "#3a3f38", roughness: 1, side: THREE.BackSide });
-  const ceilMat = new THREE.MeshStandardMaterial({ color: props.ceilingColor || "#1e1e1e", roughness: 1 });
+  const floorMaterial = new THREE.MeshStandardMaterial({
+    color: props.floorColor || "#2a2622",
+    roughness: 0.95
+  });
 
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), floorMat);
+  const wallMaterial = new THREE.MeshStandardMaterial({
+    color: props.wallColor || "#3a3f38",
+    roughness: 1,
+    side: THREE.BackSide
+  });
+
+  const ceilingMaterial = new THREE.MeshStandardMaterial({
+    color: props.ceilingColor || "#1e1e1e",
+    roughness: 1
+  });
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, depth),
+    floorMaterial
+  );
+
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
-  g.add(floor);
+  group.add(floor);
 
-  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W, D), ceilMat);
-  ceil.rotation.x = Math.PI / 2;
-  ceil.position.y = H;
-  g.add(ceil);
+  const ceiling = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, depth),
+    ceilingMaterial
+  );
 
-  // walls via an inverted box (BackSide) so we see the inside
-  const walls = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), wallMat);
-  walls.position.y = H / 2;
+  ceiling.rotation.x = Math.PI / 2;
+  ceiling.position.y = height;
+  group.add(ceiling);
+
+  const walls = new THREE.Mesh(
+    new THREE.BoxGeometry(width, height, depth),
+    wallMaterial
+  );
+
+  walls.position.y = height / 2;
   walls.receiveShadow = true;
-  g.add(walls);
+  group.add(walls);
 
-  return g;
+  return group;
 }
 
+// ---------- props ----------
+
 function buildProp(props) {
-  const g = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ color: props.color || "#5a4a3a", roughness: 0.8 });
+  const group = new THREE.Group();
   const kind = props.kind || "box";
 
-  const add = (geo, x = 0, y = 0, z = 0, m = mat) => {
-    const mesh = new THREE.Mesh(geo, m);
+  const defaultMaterial = new THREE.MeshStandardMaterial({
+    color: props.color || "#5a4a3a",
+    roughness: 0.8
+  });
+
+  const addMesh = (
+    geometry,
+    x = 0,
+    y = 0,
+    z = 0,
+    material = defaultMaterial
+  ) => {
+    const mesh = new THREE.Mesh(geometry, material);
+
     mesh.position.set(x, y, z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    g.add(mesh);
+
+    group.add(mesh);
     return mesh;
   };
 
   if (kind === "table") {
-    add(new THREE.BoxGeometry(1.4, 0.08, 0.8), 0, 0.75);
-    [[-0.6, -0.35], [0.6, -0.35], [-0.6, 0.35], [0.6, 0.35]].forEach(([x, z]) =>
-      add(new THREE.BoxGeometry(0.08, 0.75, 0.08), x, 0.375, z)
+    addMesh(
+      new THREE.BoxGeometry(1.4, 0.08, 0.8),
+      0,
+      0.75,
+      0
     );
+
+    [
+      [-0.6, -0.35],
+      [0.6, -0.35],
+      [-0.6, 0.35],
+      [0.6, 0.35]
+    ].forEach(([x, z]) => {
+      addMesh(
+        new THREE.BoxGeometry(0.08, 0.75, 0.08),
+        x,
+        0.375,
+        z
+      );
+    });
   } else if (kind === "chair") {
-    add(new THREE.BoxGeometry(0.45, 0.06, 0.45), 0, 0.45);
-    add(new THREE.BoxGeometry(0.45, 0.5, 0.06), 0, 0.72, -0.2);
-    [[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]].forEach(([x, z]) =>
-      add(new THREE.BoxGeometry(0.05, 0.45, 0.05), x, 0.22, z)
+    addMesh(
+      new THREE.BoxGeometry(0.45, 0.06, 0.45),
+      0,
+      0.45,
+      0
     );
+
+    addMesh(
+      new THREE.BoxGeometry(0.45, 0.5, 0.06),
+      0,
+      0.72,
+      -0.2
+    );
+
+    [
+      [-0.18, -0.18],
+      [0.18, -0.18],
+      [-0.18, 0.18],
+      [0.18, 0.18]
+    ].forEach(([x, z]) => {
+      addMesh(
+        new THREE.BoxGeometry(0.05, 0.45, 0.05),
+        x,
+        0.22,
+        z
+      );
+    });
   } else if (kind === "door") {
-    const door = add(new THREE.BoxGeometry(0.9, 2.05, 0.06), 0.45, 1.02);
-    door.geometry.translate(-0.45, 0, 0);
-    door.position.set(0.45, 1.02, 0);
+    const doorGeometry = new THREE.BoxGeometry(0.9, 2.05, 0.06);
+
+    doorGeometry.translate(0.45, 0, 0);
+
+    const door = addMesh(
+      doorGeometry,
+      0,
+      1.025,
+      0
+    );
+
     door.rotation.y = -(props.open || 0) * 100 * DEG;
+    door.userData.isDoorPanel = true;
+
+    const knobMaterial = new THREE.MeshStandardMaterial({
+      color: "#a98a4c",
+      roughness: 0.35,
+      metalness: 0.75
+    });
+
+    const knob = addMesh(
+      new THREE.SphereGeometry(0.045, 12, 12),
+      0.73,
+      1.02,
+      0.055,
+      knobMaterial
+    );
+
+    knob.userData.isDoorKnob = true;
   } else if (kind === "locker") {
-    add(new THREE.BoxGeometry(0.5, 1.8, 0.5), 0, 0.9);
+    addMesh(
+      new THREE.BoxGeometry(0.5, 1.8, 0.5),
+      0,
+      0.9,
+      0
+    );
+
+    const ventMaterial = new THREE.MeshStandardMaterial({
+      color: "#20252a",
+      roughness: 0.8
+    });
+
+    for (let index = 0; index < 4; index += 1) {
+      addMesh(
+        new THREE.BoxGeometry(0.25, 0.018, 0.012),
+        0,
+        1.45 - index * 0.06,
+        0.256,
+        ventMaterial
+      );
+    }
   } else if (kind === "window") {
-    add(new THREE.BoxGeometry(1.4, 1.2, 0.05), 0, 1.5,
-      new THREE.MeshStandardMaterial({ color: props.color || "#0a1420", roughness: 0.2, metalness: 0.1 }));
+    const frameMaterial = new THREE.MeshStandardMaterial({
+      color: "#24272c",
+      roughness: 0.75
+    });
+
+    const glassMaterial = new THREE.MeshStandardMaterial({
+      color: props.color || "#0a1420",
+      roughness: 0.2,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.82
+    });
+
+    addMesh(
+      new THREE.BoxGeometry(1.5, 1.3, 0.06),
+      0,
+      1.5,
+      0,
+      frameMaterial
+    );
+
+    addMesh(
+      new THREE.PlaneGeometry(1.3, 1.1),
+      0,
+      1.5,
+      0.035,
+      glassMaterial
+    );
+
+    addMesh(
+      new THREE.BoxGeometry(0.04, 1.1, 0.04),
+      0,
+      1.5,
+      0.065,
+      frameMaterial
+    );
+
+    addMesh(
+      new THREE.BoxGeometry(1.3, 0.04, 0.04),
+      0,
+      1.5,
+      0.065,
+      frameMaterial
+    );
   } else {
-    add(new THREE.BoxGeometry(0.8, 0.8, 0.8), 0, 0.4);
+    addMesh(
+      new THREE.BoxGeometry(0.8, 0.8, 0.8),
+      0,
+      0.4,
+      0
+    );
   }
-  return g;
+
+  return group;
 }
 
+// ---------- rule displays ----------
+
 function buildRule(props) {
-  const g = new THREE.Group();
-  const tex = makeTextTexture(props);
+  const group = new THREE.Group();
+  const texture = makeTextTexture(props);
+
   const aspect = 4 / 3;
   const width = 1.6;
   const height = width / aspect;
 
-  const screenMat = new THREE.MeshBasicMaterial({
-    map: tex,
+  const screenMaterial = new THREE.MeshBasicMaterial({
+    map: texture,
     transparent: true,
-    opacity: props.opacity == null ? 1 : props.opacity
+    opacity: props.opacity == null ? 1 : props.opacity,
+    side: THREE.DoubleSide
   });
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(width, height), screenMat);
 
-  // frame / body depends on the display kind
-  const frameMat = new THREE.MeshStandardMaterial({ color: "#111", roughness: 0.6 });
-  if (["tv", "monitor", "vhs-card"].includes(props.kind)) {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(width + 0.2, height + 0.2, 0.18), frameMat);
-    body.position.z = -0.1;
-    g.add(body);
-    screen.position.z = 0.001;
-  } else if (["clipboard", "door-note", "poster", "chalkboard"].includes(props.kind)) {
-    const back = new THREE.Mesh(
-      new THREE.PlaneGeometry(width + 0.1, height + 0.1),
-      new THREE.MeshStandardMaterial({ color: props.kind === "chalkboard" ? "#2a1d12" : "#1a1a1a", roughness: 1 })
+  const screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, height),
+    screenMaterial
+  );
+
+  const frameMaterial = new THREE.MeshStandardMaterial({
+    color: "#111111",
+    roughness: 0.6
+  });
+
+  if (
+    props.kind === "tv" ||
+    props.kind === "monitor" ||
+    props.kind === "vhs-card"
+  ) {
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        width + 0.2,
+        height + 0.2,
+        0.18
+      ),
+      frameMaterial
     );
-    back.position.z = -0.01;
-    g.add(back);
+
+    body.position.z = -0.1;
+    body.castShadow = true;
+    body.receiveShadow = true;
+
+    group.add(body);
+    screen.position.z = 0.001;
+  } else if (
+    props.kind === "clipboard" ||
+    props.kind === "door-note" ||
+    props.kind === "poster" ||
+    props.kind === "chalkboard" ||
+    props.kind === "mirror"
+  ) {
+    const backingMaterial = new THREE.MeshStandardMaterial({
+      color:
+        props.kind === "chalkboard"
+          ? "#2a1d12"
+          : props.kind === "mirror"
+            ? "#555f64"
+            : "#1a1a1a",
+      roughness: props.kind === "mirror" ? 0.2 : 1
+    });
+
+    const backing = new THREE.Mesh(
+      new THREE.PlaneGeometry(
+        width + 0.1,
+        height + 0.1
+      ),
+      backingMaterial
+    );
+
+    backing.position.z = -0.01;
+    backing.receiveShadow = true;
+
+    group.add(backing);
+  } else if (props.kind === "intercom") {
+    const backing = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        width + 0.12,
+        height + 0.12,
+        0.12
+      ),
+      frameMaterial
+    );
+
+    backing.position.z = -0.07;
+    backing.castShadow = true;
+    backing.receiveShadow = true;
+
+    group.add(backing);
+    screen.position.z = 0.001;
   }
 
-  g.add(screen);
-  g.userData.ruleTexture = tex;
-  g.userData.screenMat = screenMat;
-  return g;
+  group.add(screen);
+
+  group.userData.ruleTexture = texture;
+  group.userData.screenMaterial = screenMaterial;
+  group.userData.screenMat = screenMaterial;
+
+  return group;
 }
+
+// ---------- characters ----------
 
 function buildCharacter(props) {
-  const g = new THREE.Group();
-  const h = props.height || 1.75;
-  const skin = new THREE.MeshStandardMaterial({ color: props.skinColor || "#c9a58a", roughness: 0.7 });
-  const shirt = new THREE.MeshStandardMaterial({ color: props.shirtColor || "#2f3e55", roughness: 0.8 });
-  const pants = new THREE.MeshStandardMaterial({ color: props.pantsColor || "#22222a", roughness: 0.8 });
+  const group = new THREE.Group();
+  const height = props.height || 1.75;
 
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, h * 0.33, 4, 8), shirt);
-  torso.position.y = h * 0.62;
-  torso.castShadow = true;
-  g.add(torso);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 16), skin);
-  head.position.y = h * 0.92;
-  head.castShadow = true;
-  head.rotation.y = (props.headTurn || 0) * DEG;
-  g.add(head);
-  g.userData.head = head;
-
-  [-0.09, 0.09].forEach((x) => {
-    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, h * 0.4, 4, 8), pants);
-    leg.position.set(x, h * 0.22, 0);
-    leg.castShadow = true;
-    g.add(leg);
+  const skinMaterial = new THREE.MeshStandardMaterial({
+    color: props.skinColor || "#c9a58a",
+    roughness: 0.7
   });
 
-  return g;
+  const shirtMaterial = new THREE.MeshStandardMaterial({
+    color: props.shirtColor || "#2f3e55",
+    roughness: 0.8
+  });
+
+  const pantsMaterial = new THREE.MeshStandardMaterial({
+    color: props.pantsColor || "#22222a",
+    roughness: 0.8
+  });
+
+  const torso = new THREE.Mesh(
+    new THREE.CapsuleGeometry(
+      0.17,
+      height * 0.33,
+      4,
+      8
+    ),
+    shirtMaterial
+  );
+
+  torso.position.y = height * 0.62;
+  torso.castShadow = true;
+  group.add(torso);
+
+  const headPivot = new THREE.Group();
+  headPivot.position.y = height * 0.92;
+  headPivot.rotation.y = (props.headTurn || 0) * DEG;
+  group.add(headPivot);
+
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(0.13, 16, 16),
+    skinMaterial
+  );
+
+  head.castShadow = true;
+  headPivot.add(head);
+
+  group.userData.head = headPivot;
+
+  [-0.09, 0.09].forEach((x) => {
+    const leg = new THREE.Mesh(
+      new THREE.CapsuleGeometry(
+        0.07,
+        height * 0.4,
+        4,
+        8
+      ),
+      pantsMaterial
+    );
+
+    leg.position.set(x, height * 0.22, 0);
+    leg.castShadow = true;
+    group.add(leg);
+  });
+
+  return group;
 }
 
+// ---------- monsters ----------
+
 function buildMonster(props) {
-  const g = new THREE.Group();
-  const h = props.height || 2.3;
+  const group = new THREE.Group();
+  const height = props.height || 2.3;
   const style = props.style || "shadow";
 
-  const bodyMat = new THREE.MeshStandardMaterial({
+  const bodyMaterial = new THREE.MeshStandardMaterial({
     color: props.color || "#030303",
     roughness: 1,
     transparent: true,
@@ -231,171 +586,347 @@ function buildMonster(props) {
   });
 
   let body;
+
   if (style === "tall") {
-    body = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, h * 0.7, 4, 8), bodyMat);
-    body.position.y = h * 0.5;
+    body = new THREE.Mesh(
+      new THREE.CapsuleGeometry(
+        0.14,
+        height * 0.7,
+        4,
+        8
+      ),
+      bodyMaterial
+    );
+
+    body.position.y = height * 0.5;
   } else if (style === "crawler") {
-    body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, h * 1.2, 4, 8), bodyMat);
+    body = new THREE.Mesh(
+      new THREE.CapsuleGeometry(
+        0.2,
+        height * 1.2,
+        4,
+        8
+      ),
+      bodyMaterial
+    );
+
     body.rotation.z = Math.PI / 2;
-    body.position.y = h * 0.4;
+    body.position.y = height * 0.4;
   } else {
-    body = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, h * 0.55, 4, 8), bodyMat);
-    body.position.y = h * 0.5;
+    body = new THREE.Mesh(
+      new THREE.CapsuleGeometry(
+        0.22,
+        height * 0.55,
+        4,
+        8
+      ),
+      bodyMaterial
+    );
+
+    body.position.y = height * 0.5;
   }
+
   body.castShadow = true;
-  g.add(body);
+  group.add(body);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 16), bodyMat);
-  head.position.y = style === "crawler" ? h * 0.42 : h * 0.86;
-  head.position.z = style === "crawler" ? 0.3 : 0;
-  g.add(head);
-  g.userData.head = head;
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(0.17, 16, 16),
+    bodyMaterial
+  );
 
-  const eyeMat = new THREE.MeshBasicMaterial({ color: props.eyeColor || "#ff1a1a" });
+  head.position.y =
+    style === "crawler"
+      ? height * 0.42
+      : height * 0.86;
+
+  head.position.z =
+    style === "crawler"
+      ? 0.3
+      : 0;
+
+  group.add(head);
+  group.userData.head = head;
+
+  const eyeMaterial = new THREE.MeshBasicMaterial({
+    color: props.eyeColor || "#ff1a1a"
+  });
+
   const eyes = [];
+
   [-0.06, 0.06].forEach((x) => {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 8), eyeMat.clone());
-    eye.position.set(x, head.position.y + 0.02, head.position.z + 0.15);
-    g.add(eye);
+    const eye = new THREE.Mesh(
+      new THREE.SphereGeometry(0.03, 8, 8),
+      eyeMaterial.clone()
+    );
+
+    eye.position.set(
+      x,
+      head.position.y + 0.02,
+      head.position.z + 0.15
+    );
+
+    group.add(eye);
     eyes.push(eye);
   });
-  g.userData.eyes = eyes;
-  g.userData.eyeBaseColor = props.eyeColor || "#ff1a1a";
-  g.userData.bodyMat = bodyMat;
 
-  return g;
+  group.userData.eyes = eyes;
+  group.userData.eyeBaseColor = props.eyeColor || "#ff1a1a";
+  group.userData.bodyMaterial = bodyMaterial;
+  group.userData.bodyMat = bodyMaterial;
+
+  return group;
 }
 
+// ---------- lights ----------
+
 function buildLight(props) {
-  const g = new THREE.Group();
+  const group = new THREE.Group();
   const color = new THREE.Color(props.color || "#ffe2b0");
+
   let light;
+
   if (props.kind === "spot") {
-    light = new THREE.SpotLight(color, props.intensity || 20, props.distance || 20, (props.angle || 35) * DEG, 0.4, 1.2);
-    light.target.position.set(0, 0, 0);
-    g.add(light.target);
+    light = new THREE.SpotLight(
+      color,
+      props.intensity || 20,
+      props.distance || 20,
+      (props.angle || 35) * DEG,
+      0.4,
+      1.2
+    );
+
+    light.target.position.set(0, -1, 0);
+    group.add(light.target);
   } else {
-    light = new THREE.PointLight(color, props.intensity || 6, props.distance || 12, 1.6);
+    light = new THREE.PointLight(
+      color,
+      props.intensity || 6,
+      props.distance || 12,
+      1.6
+    );
   }
+
   light.castShadow = true;
   light.shadow.mapSize.set(1024, 1024);
-  g.add(light);
+
+  group.add(light);
 
   const bulb = new THREE.Mesh(
     new THREE.SphereGeometry(0.05, 8, 8),
     new THREE.MeshBasicMaterial({ color })
   );
-  g.add(bulb);
 
-  g.userData.light = light;
-  g.userData.baseIntensity = props.intensity || 6;
-  g.userData.baseColor = color.clone();
-  return g;
+  group.add(bulb);
+
+  group.userData.light = light;
+  group.userData.baseIntensity = props.intensity || 6;
+  group.userData.baseColor = color.clone();
+
+  return group;
 }
 
-// ---------- the scene manager ----------
+// ---------- scene manager ----------
 
 export class SceneManager {
   constructor() {
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.05, 500);
-    this.ambient = new THREE.AmbientLight("#20222a", 0.35);
+
+    this.camera = new THREE.PerspectiveCamera(
+      50,
+      16 / 9,
+      0.05,
+      500
+    );
+
+    this.camera.position.set(0, 1.6, 5);
+
+    this.ambient = new THREE.AmbientLight(
+      "#20222a",
+      0.35
+    );
+
     this.scene.add(this.ambient);
-    this.objects = new Map(); // id -> THREE.Object3D
-    this.data = new Map(); // id -> object data
+
+    this.objects = new Map();
+    this.data = new Map();
     this.sceneData = null;
+    this.cameraId = null;
   }
 
-  // (Re)build the whole scene for one scene's data.
-  loadScene(sceneData) {
-    this.sceneData = sceneData;
-    // clear
-    for (const obj of this.objects.values()) this.scene.remove(obj);
+  clearObjects() {
+    for (const object of this.objects.values()) {
+      this.scene.remove(object);
+      disposeObject(object);
+    }
+
     this.objects.clear();
     this.data.clear();
+    this.cameraId = null;
+  }
 
-    const fog = sceneData.fog || { color: "#050505", density: 0.08 };
-    this.scene.fog = new THREE.FogExp2(new THREE.Color(fog.color), fog.density);
+  loadScene(sceneData) {
+    this.clearObjects();
+    this.sceneData = sceneData;
+
+    const fog = sceneData.fog || {
+      color: "#050505",
+      density: 0.08
+    };
+
+    this.scene.fog = new THREE.FogExp2(
+      new THREE.Color(fog.color),
+      fog.density
+    );
+
     this.scene.background = new THREE.Color(fog.color);
 
-    const amb = sceneData.ambient || { color: "#20222a", intensity: 0.35 };
-    this.ambient.color = new THREE.Color(amb.color);
-    this.ambient.intensity = amb.intensity;
+    const ambient = sceneData.ambient || {
+      color: "#20222a",
+      intensity: 0.35
+    };
 
-    for (const objData of sceneData.objects) this.addObject(objData);
-  }
+    this.ambient.color.set(ambient.color);
+    this.ambient.intensity = ambient.intensity;
 
-  buildMesh(objData) {
-    switch (objData.type) {
-      case "set": return buildSet(objData.props);
-      case "prop": return buildProp(objData.props);
-      case "rule": return buildRule(objData.props);
-      case "character": return buildCharacter(objData.props);
-      case "monster": return buildMonster(objData.props);
-      case "light": return buildLight(objData.props);
-      default: return null; // camera, caption, effect, audio are not meshes
+    for (const objectData of sceneData.objects || []) {
+      this.addObject(objectData);
     }
   }
 
-  addObject(objData) {
-    this.data.set(objData.id, objData);
-    if (objData.type === "camera") {
-      this.cameraId = objData.id;
+  buildMesh(objectData) {
+    switch (objectData.type) {
+      case "set":
+        return buildSet(objectData.props || {});
+
+      case "prop":
+        return buildProp(objectData.props || {});
+
+      case "rule":
+        return buildRule(objectData.props || {});
+
+      case "character":
+        return buildCharacter(objectData.props || {});
+
+      case "monster":
+        return buildMonster(objectData.props || {});
+
+      case "light":
+        return buildLight(objectData.props || {});
+
+      default:
+        return null;
+    }
+  }
+
+  addObject(objectData) {
+    this.data.set(objectData.id, objectData);
+
+    if (objectData.type === "camera") {
+      this.cameraId = objectData.id;
       return;
     }
-    const mesh = this.buildMesh(objData);
+
+    const mesh = this.buildMesh(objectData);
+
     if (!mesh) return;
-    mesh.userData.id = objData.id;
-    mesh.userData.type = objData.type;
-    this.applyTransform(mesh, objData);
-    this.objects.set(objData.id, mesh);
+
+    mesh.userData.id = objectData.id;
+    mesh.userData.type = objectData.type;
+
+    this.applyTransform(mesh, objectData);
+
+    this.objects.set(objectData.id, mesh);
     this.scene.add(mesh);
   }
 
-  // Rebuild one object after its props change (text, colour, kind...).
-  rebuildObject(objData) {
-    const old = this.objects.get(objData.id);
-    if (old) {
-      this.scene.remove(old);
-      this.objects.delete(objData.id);
+  rebuildObject(objectData) {
+    const oldObject = this.objects.get(objectData.id);
+
+    if (oldObject) {
+      this.scene.remove(oldObject);
+      this.objects.delete(objectData.id);
+      disposeObject(oldObject);
     }
-    this.data.set(objData.id, objData);
-    if (objData.type === "camera") return;
-    const mesh = this.buildMesh(objData);
+
+    this.data.set(objectData.id, objectData);
+
+    if (objectData.type === "camera") {
+      this.cameraId = objectData.id;
+      return;
+    }
+
+    const mesh = this.buildMesh(objectData);
+
     if (!mesh) return;
-    mesh.userData.id = objData.id;
-    mesh.userData.type = objData.type;
-    this.applyTransform(mesh, objData);
-    this.objects.set(objData.id, mesh);
+
+    mesh.userData.id = objectData.id;
+    mesh.userData.type = objectData.type;
+
+    this.applyTransform(mesh, objectData);
+
+    this.objects.set(objectData.id, mesh);
     this.scene.add(mesh);
   }
 
-  applyTransform(mesh, objData) {
-    const p = objData.position || [0, 0, 0];
-    const r = objData.rotation || [0, 0, 0];
-    const s = objData.scale == null ? 1 : objData.scale;
-    mesh.position.set(p[0], p[1], p[2]);
-    mesh.rotation.set(r[0] * DEG, r[1] * DEG, r[2] * DEG);
-    mesh.scale.setScalar(s);
+  removeObject(objectId) {
+    const object = this.objects.get(objectId);
+
+    if (object) {
+      this.scene.remove(object);
+      disposeObject(object);
+      this.objects.delete(objectId);
+    }
+
+    this.data.delete(objectId);
+
+    if (this.cameraId === objectId) {
+      this.cameraId = null;
+    }
+  }
+
+  applyTransform(mesh, objectData) {
+    const position = objectData.position || [0, 0, 0];
+    const rotation = objectData.rotation || [0, 0, 0];
+    const scale =
+      objectData.scale == null
+        ? 1
+        : objectData.scale;
+
+    mesh.position.set(
+      position[0],
+      position[1],
+      position[2]
+    );
+
+    mesh.rotation.set(
+      rotation[0] * DEG,
+      rotation[1] * DEG,
+      rotation[2] * DEG
+    );
+
+    if (Array.isArray(scale)) {
+      mesh.scale.set(
+        scale[0] == null ? 1 : scale[0],
+        scale[1] == null ? 1 : scale[1],
+        scale[2] == null ? 1 : scale[2]
+      );
+    } else {
+      mesh.scale.setScalar(scale);
+    }
   }
 
   getCameraData() {
-    return this.data.get(this.cameraId);
+    if (!this.cameraId) return null;
+    return this.data.get(this.cameraId) || null;
   }
 
-  // Dispose GPU resources.
   dispose() {
-    this.scene.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-      if (o.material) {
-        const mats = Array.isArray(o.material) ? o.material : [o.material];
-        mats.forEach((m) => {
-          if (m.map) m.map.dispose();
-          m.dispose();
-        });
-      }
-    });
+    this.clearObjects();
+    this.sceneData = null;
   }
 }
 
-export { makeTextTexture };
+export {
+  makeTextTexture,
+  disposeObject
+};
