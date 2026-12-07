@@ -1,0 +1,65 @@
+{
+  "name": "horror-animation-studio",
+  "productName": "Horror Animation Studio",
+  "version": "0.1.0",
+  "description": "Visual horror animation editor with timeline and MP4 export",
+  "author": "userlolollolllol",
+  "license": "MIT",
+  "main": "electron/main.js",
+  "scripts": {
+    "build:ui": "vite build",
+    "build:exe": "electron-builder --win nsis --x64 --publish never",
+    "build": "npm run build:ui && npm run build:exe"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.170.0",
+    "vite": "^5.4.11"
+  },
+  "build": {
+    "appId": "com.userlolollolllol.horroranimationstudio",
+    "productName": "Horror Animation Studio",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**/*"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "dreadrules",
+        "name": "DreadRules Project",
+        "description": "Horror Animation Studio project"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Horror Animation Studio",
+      "artifactName": "HorrorAnimationStudio-Setup.exe"
+    }
+  }
+}
