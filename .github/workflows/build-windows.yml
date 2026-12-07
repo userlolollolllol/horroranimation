@@ -1,0 +1,58 @@
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [studio-v1]
+    paths:
+      - "studio/**"
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: studio
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install packages
+        run: npm install --no-audit --no-fund
+
+      - name: Build editor UI
+        run: npm run build:ui
+
+      - name: Build Windows installer
+        run: npm run build:exe
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: List output
+        run: dir release
+
+      - name: Upload installer (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: HorrorAnimationStudio-Setup
+          path: studio/release/HorrorAnimationStudio-Setup.exe
+          if-no-files-found: error
+
+      - name: Publish as GitHub Release
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: studio-build-${{ github.run_number }}
+          name: Horror Animation Studio build ${{ github.run_number }}
+          body: "Windows 10/11 64-bit installer. Download HorrorAnimationStudio-Setup.exe and run it."
+          files: studio/release/HorrorAnimationStudio-Setup.exe
