@@ -1,7 +1,7 @@
 // ============================================================
 // Horror Animation Studio - main application shell
-// Holds the project state, undo history, playhead and selection,
-// and talks to Windows (dialogs, files) through window.studio.
+// Project state, undo history, playhead, selection, and the
+// draggable panel layout (left, right and timeline splitters).
 // ============================================================
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -21,6 +21,34 @@ import {
 const HISTORY_LIMIT = 60;
 const inApp = typeof window !== "undefined" && !!window.studio;
 
+// panel size limits, in pixels
+const LIMITS = {
+  left: { min: 190, max: 420, def: 252 },
+  right: { min: 260, max: 520, def: 310 },
+  timeline: { min: 170, max: 420, def: 252 }
+};
+
+const LAYOUT_KEY = "has.layout.v1";
+
+function loadLayout() {
+  const fallback = {
+    left: LIMITS.left.def,
+    right: LIMITS.right.def,
+    timeline: LIMITS.timeline.def
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "null");
+    if (!saved) return fallback;
+    return {
+      left: clamp(saved.left ?? fallback.left, LIMITS.left.min, LIMITS.left.max),
+      right: clamp(saved.right ?? fallback.right, LIMITS.right.min, LIMITS.right.max),
+      timeline: clamp(saved.timeline ?? fallback.timeline, LIMITS.timeline.min, LIMITS.timeline.max)
+    };
+  } catch (e) {
+    return fallback;
+  }
+}
+
 function isTypingTarget(el) {
   if (!el) return false;
   const tag = el.tagName;
@@ -34,12 +62,15 @@ export default function App() {
 
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [selectedSceneId, setSelectedSceneId] = useState(() => null);
+  const [selectedSceneId, setSelectedSceneId] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
+
+  const [layout, setLayout] = useState(loadLayout);
+  const [dragging, setDragging] = useState(null); // "left" | "right" | "timeline" | null
 
   const undoRef = useRef([]);
   const redoRef = useRef([]);
-  const [, bump] = useState(0); // re-render after undo/redo stack changes
+  const [, bump] = useState(0);
 
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -49,6 +80,76 @@ export default function App() {
   pathRef.current = projectPath;
 
   const currentSceneId = selectedSceneId || project.scenes[0]?.id;
+
+  // ---------- panel resizing ----------
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+    } catch (e) {
+      /* storage unavailable, sizes stay for this session only */
+    }
+  }, [layout]);
+
+  const startResize = (which) => (event) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startLeft = layout.left;
+    const startRight = layout.right;
+    const startTimeline = layout.timeline;
+
+    setDragging(which);
+    document.body.style.cursor = which === "timeline" ? "row-resize" : "col-resize";
+
+    const move = (e) => {
+      if (which === "left") {
+        setLayout((l) => ({
+          ...l,
+          left: clamp(startLeft + (e.clientX - startX), LIMITS.left.min, LIMITS.left.max)
+        }));
+      } else if (which === "right") {
+        setLayout((l) => ({
+          ...l,
+          right: clamp(startRight - (e.clientX - startX), LIMITS.right.min, LIMITS.right.max)
+        }));
+      } else {
+        setLayout((l) => ({
+          ...l,
+          timeline: clamp(startTimeline - (e.clientY - startY), LIMITS.timeline.min, LIMITS.timeline.max)
+        }));
+      }
+    };
+
+    const up = () => {
+      setDragging(null);
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const resetLayout = () => {
+    setLayout({ left: LIMITS.left.def, right: LIMITS.right.def, timeline: LIMITS.timeline.def });
+  };
+
+  // keyboard resizing for accessibility
+  const resizeKey = (which) => (event) => {
+    const step = event.shiftKey ? 40 : 10;
+    const horizontal = which !== "timeline";
+    const dec = horizontal ? "ArrowLeft" : "ArrowUp";
+    const inc = horizontal ? "ArrowRight" : "ArrowDown";
+    if (event.key !== dec && event.key !== inc) return;
+    event.preventDefault();
+    const dir = event.key === inc ? 1 : -1;
+    setLayout((l) => {
+      const sign = which === "left" ? dir : -dir;
+      return { ...l, [which]: clamp(l[which] + sign * step, LIMITS[which].min, LIMITS[which].max) };
+    });
+  };
 
   // ---------- project changes (with undo) ----------
 
@@ -107,7 +208,6 @@ export default function App() {
   const openProject = useCallback(async () => {
     if (!confirmDiscard()) return;
     if (!inApp) {
-      // browser fallback: file input
       const input = document.createElement("input");
       input.type = "file";
       input.accept = ".dreadrules,.json";
@@ -132,38 +232,35 @@ export default function App() {
     }
   }, [loadProject]);
 
-  const saveProject = useCallback(
-    async (forceDialog = false) => {
-      const text = serializeProject(projectRef.current);
-      if (!inApp) {
-        const blob = new Blob([text], { type: "application/json" });
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = (projectRef.current.name || "project") + ".dreadrules";
-        a.click();
-        setDirty(false);
-        return;
-      }
-      const result = await window.studio.saveProject(
-        forceDialog ? null : pathRef.current,
-        text,
-        (projectRef.current.name || "project") + ".dreadrules"
-      );
-      if (!result || !result.ok) {
-        if (result && result.error) alert("Could not save:\n" + result.error);
-        return;
-      }
-      setProjectPath(result.path);
+  const saveProject = useCallback(async (forceDialog = false) => {
+    const text = serializeProject(projectRef.current);
+    if (!inApp) {
+      const blob = new Blob([text], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = (projectRef.current.name || "project") + ".dreadrules";
+      a.click();
       setDirty(false);
-    },
-    []
-  );
+      return;
+    }
+    const result = await window.studio.saveProject(
+      forceDialog ? null : pathRef.current,
+      text,
+      (projectRef.current.name || "project") + ".dreadrules"
+    );
+    if (!result || !result.ok) {
+      if (result && result.error) alert("Could not save:\n" + result.error);
+      return;
+    }
+    setProjectPath(result.path);
+    setDirty(false);
+  }, []);
 
-  // ---------- open a file passed by Windows (double-click .dreadrules) ----------
+  // ---------- file opened from Windows ----------
 
   useEffect(() => {
     if (!inApp || !window.studio.onOpenFile) return undefined;
-    const off = window.studio.onOpenFile((file) => {
+    return window.studio.onOpenFile((file) => {
       if (!file || !file.text) return;
       if (!confirmDiscard()) return;
       try {
@@ -172,17 +269,14 @@ export default function App() {
         alert("Could not open project:\n" + err.message);
       }
     });
-    return off;
   }, [loadProject]);
-
-  // ---------- tell Windows whether we have unsaved work (close prompt) ----------
 
   useEffect(() => {
     if (inApp && window.studio.setDirty) window.studio.setDirty(dirty);
     document.title = `${project.name || "Untitled"}${dirty ? " *" : ""} - Horror Animation Studio`;
   }, [dirty, project.name]);
 
-  // ---------- keep playhead and selection valid after edits ----------
+  // ---------- keep playhead and selection valid ----------
 
   useEffect(() => {
     const total = totalDuration(project);
@@ -287,22 +381,29 @@ export default function App() {
   const canRedo = redoRef.current.length > 0;
 
   return (
-    <div className="app">
+    <div
+      className={`app${dragging ? " resizing" : ""}`}
+      style={{
+        "--left-w": `${layout.left}px`,
+        "--right-w": `${layout.right}px`,
+        "--timeline-h": `${layout.timeline}px`
+      }}
+    >
       <div className="topbar">
         <span className="brand">Horror Animation Studio</span>
         <button className="btn" onClick={newProject} title="Ctrl+N">New</button>
-        <button className="btn" onClick={openProject} title="Ctrl+O">Open...</button>
+        <button className="btn" onClick={openProject} title="Ctrl+O">Open</button>
         <button className="btn" onClick={() => saveProject(false)} title="Ctrl+S" disabled={!dirty && !!projectPath}>
           Save
         </button>
-        <button className="btn" onClick={() => saveProject(true)} title="Ctrl+Shift+S">Save As...</button>
-        <span style={{ width: 10 }} />
+        <button className="btn" onClick={() => saveProject(true)} title="Ctrl+Shift+S">Save as</button>
+        <span style={{ width: 8 }} />
         <button className="btn" onClick={undo} disabled={!canUndo} title="Ctrl+Z">Undo</button>
         <button className="btn" onClick={redo} disabled={!canRedo} title="Ctrl+Y">Redo</button>
         <span className="spacer" />
+        <button className="btn" onClick={resetLayout} title="Reset panel sizes">Reset layout</button>
         <span className="project-name" onDoubleClick={renameProject} title="Double-click to rename">
-          {project.name}{dirty ? " *" : ""}
-          {projectPath ? `  (${projectPath})` : ""}
+          {project.name}{dirty ? " *" : ""}{projectPath ? `  ${projectPath}` : ""}
         </span>
       </div>
 
@@ -316,6 +417,17 @@ export default function App() {
         onTimeChange={handleTimeChange}
       />
 
+      <div
+        className={`resizer resizer-v resizer-left${dragging === "left" ? " active" : ""}`}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize assets panel"
+        tabIndex={0}
+        onPointerDown={startResize("left")}
+        onKeyDown={resizeKey("left")}
+        onDoubleClick={() => setLayout((l) => ({ ...l, left: LIMITS.left.def }))}
+      />
+
       <SceneView
         project={project}
         time={time}
@@ -325,6 +437,17 @@ export default function App() {
         onStop={() => setPlaying(false)}
         selectedId={selectedId}
         onSelect={handleSelect}
+      />
+
+      <div
+        className={`resizer resizer-v resizer-right${dragging === "right" ? " active" : ""}`}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize inspector panel"
+        tabIndex={0}
+        onPointerDown={startResize("right")}
+        onKeyDown={resizeKey("right")}
+        onDoubleClick={() => setLayout((l) => ({ ...l, right: LIMITS.right.def }))}
       />
 
       <div className="right">
@@ -339,6 +462,17 @@ export default function App() {
         />
         <ExportPanel project={project} onProjectChange={onProjectChange} />
       </div>
+
+      <div
+        className={`resizer resizer-h${dragging === "timeline" ? " active" : ""}`}
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize timeline"
+        tabIndex={0}
+        onPointerDown={startResize("timeline")}
+        onKeyDown={resizeKey("timeline")}
+        onDoubleClick={() => setLayout((l) => ({ ...l, timeline: LIMITS.timeline.def }))}
+      />
 
       <Timeline
         project={project}
